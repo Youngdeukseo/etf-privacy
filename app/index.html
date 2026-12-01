@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ETF관리 (웹)</title>
+<style>
+:root{--blue:#1e5bd8;--red:#d32f2f;--bl:#1e5bd8;--mut:#6b7280;--bg:#f5f7fb;--card:#fff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:#111827;font-family:-apple-system,"Apple SD Gothic Neo","Malgun Gothic",Roboto,sans-serif;font-size:14px}
+.wrap{max-width:980px;margin:0 auto;padding:16px}
+h1{font-size:22px;margin:4px 0 10px}
+.top{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.tabs{display:flex;gap:6px;margin:8px 0 12px}
+.tab,.chip,button{border:1px solid #cbd5e1;background:#fff;border-radius:999px;padding:7px 14px;font-size:14px;cursor:pointer;color:#111827}
+.tab.on,.chip.on{background:#e5e0fa;border-color:#b9a9f0;font-weight:600}
+button.primary{background:var(--blue);color:#fff;border-color:var(--blue)}
+button:disabled{opacity:.5;cursor:default}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
+.card{background:var(--card);border-radius:16px;padding:16px;margin-bottom:12px;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+.card h3{margin:0 0 6px;font-size:15px}
+.hero{background:var(--blue);color:#fff}
+.hero .big{font-size:30px;font-weight:700;margin:4px 0}
+.hero .lab{color:#fff;opacity:.8;font-size:12px}
+.row{display:flex;gap:10px}
+.row>div{flex:1;min-width:0}
+.lab{color:var(--mut);font-size:11px}
+.val{font-size:14px;word-break:keep-all}
+.sub{font-size:12px}
+.up{color:var(--red)}.down{color:var(--bl)}
+.hero .up,.hero .down{color:#fff}
+.muted{color:var(--mut);font-size:12px}
+.sp{display:flex;justify-content:space-between;gap:8px;padding:4px 0}
+.bar{height:8px;border-radius:4px;background:#e5e7eb;overflow:hidden;margin:6px 0}
+.bar>i{display:block;height:100%;background:var(--blue)}
+.cols{display:flex;align-items:flex-end;gap:4px;height:110px;margin-top:8px}
+.cols>div{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;height:100%}
+.cols i{display:block;width:100%;background:#9db8f0;border-radius:3px 3px 0 0}
+.cols .hl i{background:var(--blue)}
+.cols span{font-size:10px;color:var(--mut);margin-top:3px}
+.pos{cursor:pointer}
+.pos:hover{outline:2px solid #c7d6fb}
+.warn{color:#e65100;font-size:12px}
+input[type=text]{width:100%;padding:9px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:14px;margin:4px 0 10px}
+.err{color:var(--red);margin:8px 0}
+.modal{position:fixed;inset:0;background:rgba(15,23,42,.45);display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:16px;z-index:5}
+.modal .card{max-width:640px;width:100%;margin-top:24px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+td,th{padding:5px 6px;border-bottom:1px solid #eef0f4;text-align:right;white-space:nowrap}
+td:first-child,th:first-child{text-align:left}
+.scroll{overflow-x:auto}
+</style>
+</head>
+<body>
+<div class="wrap" id="app"></div>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script>
+"use strict";
+// ───────── 유틸 ─────────
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const won = (n) => Math.round(n || 0).toLocaleString("ko-KR");
+const sg = (n) => (n > 0 ? "+" : "") + won(n);
+const cls = (n) => (n > 0 ? "up" : n < 0 ? "down" : "");
+const pct = (x) => (x == null || isNaN(x) ? "-" : (x >= 0 ? "+" : "") + (x * 100).toFixed(1) + "%");
+const short = (n) => (n.length > 18 ? n.slice(0, 17) + "…" : n);
+const num = (v) => { if (typeof v === "number") return v; if (typeof v === "string") { const x = parseFloat(v.replace(/,/g, "")); return isNaN(x) ? null : x; } return null; };
+const str = (v) => (v == null ? "" : String(v).trim());
+function toDate(v) {
+  if (typeof v === "number") return new Date(Math.round((v - 25569) * 86400000)).toISOString().slice(0, 10);
+  const m = /(\d{4})[-./ ]+(\d{1,2})[-./ ]+(\d{1,2})/.exec(str(v));
+  return m ? `${m[1]}-${String(m[2]).padStart(2, "0")}-${String(m[3]).padStart(2, "0")}` : null;
+}
+const lsGet = (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+
+// ───────── 데이터 변환 (앱의 SheetRestore / Summary / DividendTrend / AnnualReport 와 같은 규칙) ─────────
+function toRecords(buy, sell, div) {
+  const out = []; let ord = 0;
+  const base = (r, type) => {
+    const date = toDate(r[0]); const name = str(r[2]); if (!date || !name) return null;
+    return { type, date, account: str(r[1]), name, code: str(r[3]).replace(/^'/, ""), ord: ord++ };
+  };
+  buy.forEach((r) => { const b = base(r, "매수"); const q = num(r[5]); if (!b || !q || q <= 0) return;
+    out.push({ ...b, price: num(r[4]), qty: q, amount: num(r[6]), fee: num(r[7]) || 0, memo: str(r[8]) }); });
+  sell.forEach((r) => { const b = base(r, "매도"); const q = num(r[5]); if (!b || !q || q <= 0) return;
+    out.push({ ...b, price: num(r[4]), qty: q, amount: num(r[6]), fee: (num(r[7]) || 0) + (num(r[8]) || 0), cost: num(r[10]) || 0, memo: str(r[13]) }); });
+  div.forEach((r) => { const b = base(r, "배당"); const a = num(r[7]); if (!b || a == null) return;
+    const q = num(r[5]); out.push({ ...b, amount: a, qty: q > 0 ? q : null, fee: num(r[8]) || 0 }); });
+  return out;
+}
+function positions(recs) {
+  const m = new Map();
+  [...recs].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.ord - b.ord)).forEach((r) => {
+    const k = r.account + "\u0000" + r.name;
+    const p = m.get(k) || { account: r.account, name: r.name, qty: 0, cost: 0, dividend: 0, realized: 0 };
+    m.set(k, p);
+    if (r.type === "매수") { p.qty += r.qty; p.cost += (r.amount ?? r.price * r.qty) + r.fee; }
+    else if (r.type === "매도") { const g = r.amount ?? r.price * r.qty; p.qty -= r.qty; p.cost -= r.cost || 0; p.realized += g - r.fee - (r.cost || 0); }
+    else p.dividend += r.amount || 0;
+  });
+  return [...m.values()].map((p) => ({ ...p, avg: p.qty > 0 ? p.cost / p.qty : 0 }));
+}
+function trends(recs, maxPoints = 6) {
+  const trades = recs.filter((r) => r.type !== "배당");
+  const byName = new Map();
+  recs.filter((r) => r.type === "배당" && r.amount > 0).forEach((d) => { (byName.get(d.name) || byName.set(d.name, []).get(d.name)).push(d); });
+  const out = [];
+  byName.forEach((divs, name) => {
+    const amt = {}, qty = {};
+    divs.forEach((d) => {
+      const held = d.qty || trades.filter((t) => t.name === name && t.account === d.account && t.date <= d.date).reduce((s, t) => s + (t.type === "매수" ? t.qty : -t.qty), 0);
+      if (held <= 0) return; const ym = d.date.slice(0, 7);
+      amt[ym] = (amt[ym] || 0) + d.amount; qty[ym] = (qty[ym] || 0) + held;
+    });
+    const pts = Object.keys(amt).sort().map((ym) => ({ ym, v: amt[ym] / qty[ym] })).slice(-maxPoints);
+    if (pts.length) { const last = pts[pts.length - 1].v, prev = pts.length > 1 ? pts[pts.length - 2].v : 0;
+      out.push({ name, pts, change: prev > 0 ? (last / prev - 1) * 100 : null, latest: last }); }
+  });
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+function annual(recs, year) {
+  const divs = recs.filter((r) => r.type === "배당" && r.date.startsWith(year + "-") && r.amount);
+  const mi = (r) => Math.min(12, Math.max(1, parseInt(r.date.slice(5, 7)) || 1)) - 1;
+  const byName = new Map(), byAcct = new Map(), mt = Array(12).fill(0);
+  divs.forEach((r) => {
+    const row = byName.get(r.name) || byName.set(r.name, { name: r.name, months: Array(12).fill(0), total: 0 }).get(r.name);
+    row.months[mi(r)] += r.amount; row.total += r.amount; mt[mi(r)] += r.amount;
+    byAcct.set(r.account, (byAcct.get(r.account) || 0) + r.amount);
+  });
+  return { year, rows: [...byName.values()].sort((a, b) => b.total - a.total), mt, total: mt.reduce((a, b) => a + b, 0),
+    byAcct: [...byAcct.entries()].sort((a, b) => b[1] - a[1]), fee: divs.reduce((s, r) => s + (r.fee || 0), 0) };
+}
+function reportCsv(r) {
+  const q = (s) => (/[,"]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s);
+  let t = `${r.year}년 배당 (세후, 원)\n종목,${[...Array(12)].map((_, i) => i + 1 + "월").join(",")},합계\n`;
+  r.rows.forEach((x) => (t += q(x.name) + "," + x.months.join(",") + "," + x.total + "\n"));
+  t += "합계," + r.mt.join(",") + "," + r.total + "\n\n계좌별,합계\n";
+  r.byAcct.forEach(([a, v]) => (t += q(a) + "," + v + "\n"));
+  if (r.fee > 0) t += "\n세금·제비용 합계," + r.fee + "\n";
+  return t;
+}
+function portRows(v) {
+  return v.map((r) => ({ account: str(r[0]), name: str(r[1]), code: str(r[2]), price: num(r[3]), avg: num(r[4]), qty: num(r[5]) || 0,
+    eval: num(r[6]) || 0, ret: num(r[7]), gain: num(r[8]) || 0, dividend: num(r[9]) || 0, total: num(r[10]) || 0, totalRet: num(r[11]),
+    realized: num(r[12]) || 0, monthly: num(r[13]) || 0 })).filter((r) => r.name);
+}
+
+// ───────── 구글 시트 읽기 ─────────
+const state = { tab: 0, acct: "전체", year: null, detail: null, data: null, token: null, err: "", busy: false, demo: false };
+function sheetIdFrom(s) { const m = /\/d\/([a-zA-Z0-9_-]+)/.exec(s); return m ? m[1] : s.trim(); }
+async function api(path, token) {
+  const r = await fetch("https://sheets.googleapis.com/v4/spreadsheets/" + path, { headers: { Authorization: "Bearer " + token } });
+  if (r.status === 401) { state.token = null; throw new Error("로그인이 만료됐어요. 다시 로그인해 주세요."); }
+  if (!r.ok) throw new Error("시트 읽기 실패 (" + r.status + "): " + (await r.text()).slice(0, 160));
+  return r.json();
+}
+async function load() {
+  const id = sheetIdFrom(lsGet("sheetId") || "");
+  const qs = ["Portfolio!A2:N21", "매수내역!A3:I503", "매도내역!A3:O153", "배당내역!A3:I1003"].map((x) => "ranges=" + encodeURIComponent(x)).join("&");
+  const j = await api(`${id}/values:batchGet?valueRenderOption=UNFORMATTED_VALUE&${qs}`, state.token);
+  const v = j.valueRanges.map((x) => x.values || []);
+  let goal = 0;
+  try { const s = await api(`${id}/values/${encodeURIComponent("앱설정!A1:B20")}?valueRenderOption=UNFORMATTED_VALUE`, state.token);
+    (s.values || []).forEach((r) => { if (r[0] === "monthlyGoal") goal = num(r[1]) || 0; }); } catch (e) {}
+  state.data = { rows: portRows(v[0]), recs: toRecords(v[1], v[2], v[3]), goal, at: Date.now() };
+}
+function demoData() {
+  const names = [["TIGER 미국나스닥100타겟데일리커버드콜", "일반", 1200, 9300, 120], ["KODEX 미국배당다우존스타겟커버드콜", "일반", 800, 10100, 95], ["TIGER 미국배당다우존스", "ISA", 600, 12800, 40]];
+  const recs = []; let ord = 0; const now = new Date();
+  names.forEach(([name, account, qty, price, ps]) => {
+    recs.push({ type: "매수", date: "2025-06-10", account, name, code: "000000", price, qty, amount: price * qty, fee: Math.round(price * qty * 0.001), ord: ord++ });
+    for (let i = 14; i >= 0; i--) { const d = new Date(now.getFullYear(), now.getMonth() - i, 15);
+      const date = d.toISOString().slice(0, 10); const per = ps * (1 + Math.sin(i + qty) * 0.12);
+      recs.push({ type: "배당", date, account, name, code: "000000", amount: Math.round(per * qty * 0.846), qty, fee: Math.round(per * qty * 0.154), ord: ord++ }); }
+  });
+  const rows = positions(recs).map((p) => { const price = p.avg * 0.92; const ev = Math.round(price * p.qty), g = ev - p.cost;
+    return { account: p.account, name: p.name, code: "", price, avg: p.avg, qty: p.qty, eval: ev, ret: g / p.cost, gain: g, dividend: p.dividend, total: g + p.dividend, totalRet: (g + p.dividend) / p.cost, realized: 0, monthly: Math.round(p.qty * 100) }; });
+  state.data = { rows, recs, goal: 1000000, at: Date.now() };
+}
+
+// ───────── 화면 ─────────
+const stat = (lab, val, c = "", sub = "") => `<div><div class="lab">${lab}</div><div class="val ${c}">${val}</div>${sub ? `<div class="sub ${c}">${sub}</div>` : ""}</div>`;
+function bars(items, hlLast = true) {
+  const max = Math.max(1, ...items.map((i) => i[1]));
+  return `<div class="cols">${items.map((it, i) => `<div class="${hlLast && i === items.length - 1 ? "hl" : ""}" title="${esc(it[0])} ${won(it[1])}원"><i style="height:${Math.round((it[1] / max) * 100)}%"></i><span>${esc(it[0])}</span></div>`).join("")}</div>`;
+}
+function view() {
+  const d = state.data; const app = $("#app");
+  if (!d) return setup(app);
+  const accts = ["전체", ...new Set(d.rows.map((r) => r.account).concat(d.recs.map((r) => r.account)).filter(Boolean))];
+  const inScope = (a) => state.acct === "전체" || a === state.acct;
+  const recs = d.recs.filter((r) => inScope(r.account)), rows = d.rows.filter((r) => inScope(r.account));
+  app.innerHTML = `<div class="top"><h1>ETF관리 <span class="muted">웹 · 읽기 전용</span></h1><div><button id="rf">${state.busy ? "불러오는 중…" : "새로고침"}</button> <button id="cfg">설정</button></div></div>
+    <div class="muted">${state.demo ? "데모 데이터입니다" : "시트 기준 " + new Date(d.at).toLocaleString("ko-KR")}</div>
+    <div class="tabs">${["현황", "배당 리포트", "기록"].map((t, i) => `<button class="tab ${state.tab === i ? "on" : ""}" data-tab="${i}">${t}</button>`).join("")}</div>
+    <div>${accts.map((a) => `<button class="chip ${state.acct === a ? "on" : ""}" data-acct="${esc(a)}">${esc(a)}</button>`).join(" ")}</div><div style="height:12px"></div>
+    <div class="err">${esc(state.err)}</div>
+    ${[summary, report, log][state.tab](recs, rows, d)}`;
+  app.querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => { state.tab = +b.dataset.tab; view(); }));
+  app.querySelectorAll("[data-acct]").forEach((b) => (b.onclick = () => { state.acct = b.dataset.acct; view(); }));
+  app.querySelectorAll("[data-pos]").forEach((b) => (b.onclick = () => { state.detail = JSON.parse(b.dataset.pos); view(); }));
+  app.querySelectorAll("[data-year]").forEach((b) => (b.onclick = () => { state.year = +b.dataset.year; view(); }));
+  const csv = $("#csv"); if (csv) csv.onclick = () => { const r = annual(recs, state.year || years(recs)[0]);
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["﻿" + reportCsv(r)], { type: "text/csv" })); a.download = `배당리포트_${r.year}.csv`; a.click(); };
+  $("#rf").onclick = refresh; $("#cfg").onclick = () => { state.data = null; state.demo = false; view(); };
+  if (state.detail) detailModal(recs, d);
+}
+const years = (recs) => [...new Set(recs.filter((r) => r.type === "배당").map((r) => +r.date.slice(0, 4)))].sort((a, b) => b - a);
+
+function summary(recs, rows, d) {
+  const held = rows.filter((r) => r.qty > 0);
+  const ev = held.reduce((s, r) => s + r.eval, 0), gn = held.reduce((s, r) => s + r.gain, 0), base = ev - gn;
+  const tot = rows.reduce((s, r) => s + r.total, 0), div = rows.reduce((s, r) => s + r.dividend, 0), real = rows.reduce((s, r) => s + r.realized, 0);
+  const now = new Date(), ym = (back) => { const x = new Date(now.getFullYear(), now.getMonth() - back, 1); return x.getFullYear() + "-" + String(x.getMonth() + 1).padStart(2, "0"); };
+  const divs = recs.filter((r) => r.type === "배당");
+  const months = [...Array(12)].map((_, i) => { const k = ym(11 - i); return [k.slice(5).replace(/^0/, "") + "월", divs.filter((r) => r.date.startsWith(k)).reduce((s, r) => s + r.amount, 0)]; });
+  const thisM = months[11][1], lastM = months[10][1], last12 = months.reduce((s, m) => s + m[1], 0);
+  const thisY = divs.filter((r) => r.date.startsWith(String(now.getFullYear()))).reduce((s, r) => s + r.amount, 0);
+  const accts = [...new Set(held.map((r) => r.account))];
+  const expected = held.reduce((s, r) => s + r.monthly, 0);
+  const tr = trends(recs);
+  const pos = positions(recs).filter((p) => p.qty > 0);
+  const byAcct = new Map(); pos.forEach((p) => (byAcct.get(p.account) || byAcct.set(p.account, []).get(p.account)).push(p));
+  return `<div class="card hero"><div class="lab">평가금액 · 보유원가 ${won(base)}원</div><div class="big">${won(ev)}원</div>
+      <div>평가손익 ${sg(gn)}원 (${base > 0 ? pct(gn / base) : "-"})</div><div style="height:12px"></div>
+      <div class="row">${stat("총수익(배당·실현 포함)", sg(tot) + "원")}${stat("누적 배당", won(div) + "원")}${stat("실현손익", sg(real) + "원")}</div></div>
+    <div class="grid"><div>
+    ${accts.length ? `<div class="card"><h3>계좌별 현황</h3>${accts.map((a) => { const r = held.filter((x) => x.account === a); const e = r.reduce((s, x) => s + x.eval, 0), g = r.reduce((s, x) => s + x.gain, 0), b = e - g, dv = r.reduce((s, x) => s + x.dividend, 0);
+      return `<div class="sp"><b>${esc(a)}</b><span>${won(e)}원</span></div><div class="bar"><i style="width:${ev > 0 ? Math.round((e / ev) * 100) : 0}%"></i></div>
+        <div class="row">${stat("평가손익", sg(g) + "원", cls(g))}${stat("수익률", b > 0 ? pct(g / b) : "-", cls(g))}${stat("배당 누적", won(dv) + "원")}</div><div style="height:8px"></div>`; }).join("")}</div>` : ""}
+    <div class="card"><h3>월별 배당 (세후)</h3>${bars(months)}<div style="height:8px"></div>
+      <div class="row">${stat("이번 달", won(thisM) + "원")}${stat("지난 달", won(lastM) + "원")}${stat("올해", won(thisY) + "원")}</div>
+      <div style="height:6px"></div><div class="row">${stat("12개월 월평균", won(last12 / 12) + "원")}${stat("12개월 합계", won(last12) + "원")}${stat("원가 대비", base > 0 ? ((last12 / base) * 100).toFixed(1) + "%" : "-")}</div></div>
+    ${expected > 0 ? `<div class="card"><h3>월 예상 분배금</h3><div style="font-size:22px">${won(expected)}원 <span class="muted">(세전)</span></div><div class="muted">최근 주당 분배금 × 보유수량 기준 · 이번 달 받은 금액 ${won(thisM)}원(세후)</div>
+      <div class="bar"><i style="width:${Math.min(100, Math.round((thisM / expected) * 100))}%"></i></div>
+      ${held.filter((r) => r.monthly > 0).sort((a, b) => b.monthly - a.monthly).slice(0, 6).map((r) => `<div class="sp"><span>${esc(r.account)} · ${esc(short(r.name))}</span><span>${won(r.monthly)}원</span></div>`).join("")}</div>` : ""}
+    ${d.goal > 0 ? `<div class="card"><h3>월 배당 목표</h3><div>월평균 ${won(last12 / 12)}원 / 목표 ${won(d.goal)}원 (${Math.round((last12 / 12 / d.goal) * 100)}%)</div><div class="bar"><i style="width:${Math.min(100, Math.round((last12 / 12 / d.goal) * 100))}%"></i></div>
+      <div class="muted">이번 달 ${won(thisM)}원 (${Math.round((thisM / d.goal) * 100)}%)</div></div>` : ""}
+    ${tr.length ? `<div class="card"><h3>ETF별 주당 분배금 추이</h3><div class="muted">세후 입금액 ÷ 지급일 보유수량 · 최근 6회</div>${tr.map((t) => { const warn = t.change != null && t.change <= -10;
+      return `<div class="sp"><span>${esc(short(t.name))}</span><span class="${cls(t.change)}">${won(t.latest)}원${t.change != null ? `  ${t.change >= 0 ? "▲" : "▼"}${Math.abs(t.change).toFixed(1)}%` : ""}</span></div>
+        <div class="muted">${t.pts.map((p) => `${+p.ym.slice(5)}월 ${won(p.v)}`).join(" → ")}</div>${warn ? `<div class="warn">직전 지급 대비 크게 줄었어요</div>` : ""}`; }).join("")}</div>` : ""}
+    </div><div>
+    ${[...byAcct.entries()].map(([a, list]) => { const ac = list.reduce((s, p) => s + p.cost, 0);
+      return `<div class="sp"><b>${esc(a)}</b><span class="muted">원가 ${won(ac)}원</span></div>` + list.map((p) => { const r = rows.find((x) => x.account === p.account && x.name === p.name);
+        return `<div class="card pos" data-pos='${esc(JSON.stringify({ a: p.account, n: p.name }))}'><div class="sp"><b>${esc(p.name)} ›</b><span class="${cls(r?.ret)}">${r ? pct(r.ret) : ""}</span></div>
+          <div class="bar"><i style="width:${ac > 0 ? Math.round((p.cost / ac) * 100) : 0}%"></i></div>
+          <div class="row">${stat("현재가", r?.price ? won(r.price) + "원" : "-")}${stat("평균단가", won(p.avg) + "원")}${stat("수량", won(p.qty) + "주")}</div><div style="height:6px"></div>
+          <div class="row">${stat("평가금액", r ? won(r.eval) + "원" : "-")}${stat("평가손익", r ? won(r.gain) + "원" : "-", cls(r?.gain), r ? pct(r.ret) : "")}${stat("총수익률(배당·실현 포함)", r ? pct(r.totalRet) : "-", cls(r?.total))}</div></div>`; }).join(""); }).join("")}
+    ${pos.length === 0 ? `<div class="card muted">보유 종목이 없어요.</div>` : ""}
+    </div></div>`;
+}
+
+function detailModal(recs, d) {
+  const { a, n } = state.detail;
+  const rs = recs.filter((r) => r.account === a && r.name === n).sort((x, y) => (x.date < y.date ? 1 : x.date > y.date ? -1 : y.ord - x.ord));
+  const p = positions(rs)[0] || { qty: 0, avg: 0, cost: 0, dividend: 0, realized: 0 };
+  const r = d.rows.find((x) => x.account === a && x.name === n); const t = trends(rs)[0];
+  const el = document.createElement("div"); el.className = "modal";
+  el.innerHTML = `<div class="card"><div class="top"><div><h3 style="font-size:18px">${esc(n)}</h3><div class="muted">${esc(a)}</div></div><button id="close">닫기</button></div>
+    <div class="row">${stat("보유", won(p.qty) + "주")}${stat("평균단가", won(p.avg) + "원")}${stat("보유원가", won(p.cost) + "원")}</div><div style="height:8px"></div>
+    ${r && p.qty > 0 ? `<div class="row">${stat("현재가", r.price ? won(r.price) + "원" : "-")}${stat("평가금액", won(r.eval) + "원")}${stat("평가손익", sg(r.gain) + "원", cls(r.gain), pct(r.ret))}</div><div style="height:8px"></div>` : ""}
+    <div class="row">${stat("누적 배당", won(p.dividend) + "원")}${stat("실현손익", sg(p.realized) + "원", cls(p.realized))}<div></div></div>
+    ${t ? `<h3 style="margin-top:14px">주당 분배금 추이</h3>${bars(t.pts.map((x) => [+x.ym.slice(5) + "월", Math.round(x.v)]))}${t.change != null ? `<div class="sub ${cls(t.change)}">직전 대비 ${t.change >= 0 ? "+" : ""}${t.change.toFixed(1)}%</div>` : ""}` : ""}
+    <h3 style="margin-top:14px">거래·배당 내역 ${rs.length}건</h3><div class="scroll"><table>${rs.map((x) => `<tr><td>${x.date}</td><td>${x.type}</td><td>${x.type === "배당" ? "" : won(x.qty) + "주 × " + won(x.price)}</td><td>${won(x.amount ?? x.price * x.qty)}원</td></tr>`).join("")}</table></div></div>`;
+  el.onclick = (e) => { if (e.target === el || e.target.id === "close") { state.detail = null; el.remove(); } };
+  document.body.appendChild(el);
+}
+
+function report(recs) {
+  const ys = years(recs); if (!ys.length) return `<div class="card muted">배당 기록이 없어요.</div>`;
+  const y = ys.includes(state.year) ? state.year : ys[0]; state.year = y;
+  const r = annual(recs, y); const mc = r.mt.filter((x) => x > 0).length, mx = Math.max(...r.mt);
+  return `<div>${ys.map((x) => `<button class="chip ${x === y ? "on" : ""}" data-year="${x}">${x}년</button>`).join(" ")}</div><div style="height:12px"></div>
+  <div class="card hero"><div class="lab">${y}년 배당 합계 (세후)</div><div class="big">${won(r.total)}원</div>
+    ${mc ? `<div>받은 달 평균 ${won(r.total / mc)}원 · 최고 ${r.mt.indexOf(mx) + 1}월 ${won(mx)}원</div>` : ""}${r.fee > 0 ? `<div>세금·제비용 ${won(r.fee)}원</div>` : ""}</div>
+  <div class="card"><h3>월별 배당</h3>${bars(r.mt.map((v, i) => [i + 1 + "월", v]), false)}</div>
+  <div class="card"><h3>종목별</h3>${r.rows.map((x) => `<div class="sp"><span>${esc(short(x.name))}</span><span>${won(x.total)}원 (${r.total ? Math.round((100 * x.total) / r.total) : 0}%)</span></div>`).join("")}
+    ${r.byAcct.length > 1 ? `<h3 style="margin-top:12px">계좌별</h3>${r.byAcct.map(([a, v]) => `<div class="sp"><span>${esc(a)}</span><span>${won(v)}원</span></div>`).join("")}` : ""}</div>
+  <div class="card scroll"><h3>월 × 종목 표</h3><table><tr><th>종목</th>${[...Array(12)].map((_, i) => `<th>${i + 1}월</th>`).join("")}<th>합계</th></tr>
+    ${r.rows.map((x) => `<tr><td>${esc(short(x.name))}</td>${x.months.map((v) => `<td>${v ? won(v) : ""}</td>`).join("")}<td><b>${won(x.total)}</b></td></tr>`).join("")}
+    <tr><td><b>합계</b></td>${r.mt.map((v) => `<td><b>${v ? won(v) : ""}</b></td>`).join("")}<td><b>${won(r.total)}</b></td></tr></table></div>
+  <button id="csv" class="primary" ${r.total ? "" : "disabled"}>CSV로 저장 (엑셀에서 열기)</button>`;
+}
+
+function log(recs) {
+  const list = [...recs].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.ord - a.ord)).slice(0, 400);
+  return `<div class="card scroll"><h3>거래·배당 내역 (최근 ${list.length}건)</h3><table><tr><th>날짜</th><th>구분</th><th>계좌</th><th>종목</th><th>수량×단가</th><th>금액</th></tr>
+    ${list.map((x) => `<tr><td>${x.date}</td><td>${x.type}</td><td>${esc(x.account)}</td><td>${esc(short(x.name))}</td><td>${x.type === "배당" ? "" : won(x.qty) + " × " + won(x.price)}</td><td>${won(x.amount ?? x.price * x.qty)}</td></tr>`).join("")}</table></div>`;
+}
+
+// ───────── 설정·로그인 ─────────
+function setup(app) {
+  app.innerHTML = `<h1>ETF관리 웹</h1><div class="card"><p class="muted">내 구글 시트(ETF관리)를 브라우저에서 읽어 앱과 같은 화면으로 보여 줘요. 읽기 전용이고, 데이터는 이 브라우저에서만 처리돼요.</p>
+    <label>웹 클라이언트 ID<input type="text" id="cid" placeholder="123456789-xxxx.apps.googleusercontent.com" value="${esc(lsGet("clientId") || "")}"></label>
+    <label>시트 주소 또는 ID<input type="text" id="sid" placeholder="https://docs.google.com/spreadsheets/d/…" value="${esc(lsGet("sheetId") || "")}"></label>
+    <div class="err">${esc(state.err)}</div>
+    <button class="primary" id="go" ${state.busy ? "disabled" : ""}>${state.busy ? "불러오는 중…" : "구글 로그인하고 보기"}</button> <button id="demo">데모 보기</button>
+    <p class="muted">입력한 값은 이 기기의 브라우저에만 저장돼요.</p></div>`;
+  $("#demo").onclick = () => { state.demo = true; demoData(); view(); };
+  $("#go").onclick = () => {
+    const cid = $("#cid").value.trim(), sid = $("#sid").value.trim();
+    if (!cid || !sid) { state.err = "클라이언트 ID와 시트 주소를 모두 입력해 주세요."; return view(); }
+    lsSet("clientId", cid); lsSet("sheetId", sid); state.err = ""; login();
+  };
+}
+function login() {
+  if (!window.google || !google.accounts) { state.err = "구글 로그인 스크립트를 불러오는 중이에요. 잠시 후 다시 눌러 주세요."; return view(); }
+  state.busy = true; view();
+  google.accounts.oauth2.initTokenClient({
+    client_id: lsGet("clientId"), scope: "https://www.googleapis.com/auth/spreadsheets.readonly",
+    callback: async (resp) => {
+      if (resp.error) { state.err = "로그인 실패: " + resp.error; state.busy = false; return view(); }
+      state.token = resp.access_token;
+      try { await load(); state.err = ""; } catch (e) { state.err = e.message; }
+      state.busy = false; view();
+    },
+    error_callback: (e) => { state.err = "로그인 창이 닫혔거나 실패했어요 (" + (e.type || "") + ")"; state.busy = false; view(); },
+  }).requestAccessToken();
+}
+async function refresh() {
+  if (state.demo) { demoData(); return view(); }
+  if (!state.token) return login();
+  state.busy = true; view();
+  try { await load(); state.err = ""; } catch (e) { state.err = e.message; }
+  state.busy = false; view();
+}
+if (new URLSearchParams(location.search).get("demo")) { state.demo = true; demoData(); }
+view();
+</script>
+</body>
+</html>
