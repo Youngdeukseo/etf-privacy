@@ -291,6 +291,14 @@ function log(recs) {
 
 // ───────── 설정·로그인 ─────────
 function setup(app) {
+  // 한 번 입력해 두면 다음부터는 버튼 하나만 보여 줌
+  if (lsGet("clientId") && lsGet("sheetId") && !state.editCfg) {
+    app.innerHTML = `<h1>ETF관리 웹</h1><div class="card"><p class="muted">저장된 설정으로 내 시트를 불러와요.</p><div class="err">${esc(state.err)}</div>
+      <button class="primary" id="go" ${state.busy ? "disabled" : ""}>${state.busy ? "불러오는 중…" : "구글 로그인하고 보기"}</button> <button id="edit">설정 바꾸기</button> <button id="demo">데모 보기</button></div>`;
+    $("#go").onclick = login; $("#edit").onclick = () => { state.editCfg = true; view(); };
+    $("#demo").onclick = () => { state.demo = true; demoData(); view(); };
+    return;
+  }
   app.innerHTML = `<h1>ETF관리 웹</h1><div class="card"><p class="muted">내 구글 시트(ETF관리)를 브라우저에서 읽어 앱과 같은 화면으로 보여 줘요. 읽기 전용이고, 데이터는 이 브라우저에서만 처리돼요.</p>
     <label>웹 클라이언트 ID<input type="text" id="cid" placeholder="123456789-xxxx.apps.googleusercontent.com" value="${esc(lsGet("clientId") || "")}"></label>
     <label>시트 주소 또는 ID<input type="text" id="sid" placeholder="https://docs.google.com/spreadsheets/d/…" value="${esc(lsGet("sheetId") || "")}"></label>
@@ -301,7 +309,7 @@ function setup(app) {
   $("#go").onclick = () => {
     const cid = $("#cid").value.trim(), sid = $("#sid").value.trim();
     if (!cid || !sid) { state.err = "클라이언트 ID와 시트 주소를 모두 입력해 주세요."; return view(); }
-    lsSet("clientId", cid); lsSet("sheetId", sid); state.err = ""; login();
+    lsSet("clientId", cid); lsSet("sheetId", sid); state.err = ""; state.editCfg = false; login();
   };
 }
 function login() {
@@ -325,6 +333,8 @@ async function refresh() {
   try { await load(); state.err = ""; } catch (e) { state.err = e.message; }
   state.busy = false; view();
 }
+{ const q = new URLSearchParams(location.search);   // 링크로 설정 전달: ?cid=…&sheet=…
+  if (q.get("cid")) lsSet("clientId", q.get("cid")); if (q.get("sheet")) lsSet("sheetId", q.get("sheet")); }
 if (new URLSearchParams(location.search).get("demo")) { state.demo = true; demoData(); }
 view();
 </script>
